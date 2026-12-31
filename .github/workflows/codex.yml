@@ -26,6 +26,8 @@ jobs:
         run: ./scripts/prepare-sdk.ps1 --host
       - shell: bash
         run: scripts/build.sh
+      - if: runner.os == 'Linux'
+        run: dotnet publish plugins/harness-dsh -c Release -o dist/harness-dsh -p:DebugType=None
       - shell: bash
         run: |
           dotnet publish plugins/harness-codex -c Release -o dist/harness-codex -p:DebugType=None

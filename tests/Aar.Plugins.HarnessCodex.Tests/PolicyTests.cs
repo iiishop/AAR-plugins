@@ -8,6 +8,29 @@ using System.Text.Json;
 public class PolicyTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnlyPrivateDirectoriesReachTheChild(bool windows)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var env = new Dictionary<string, string?>();
+            foreach (var key in new[] { "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME",
+                         "AAR_ADMIN_TOKEN", "OPENAI_API_KEY", "CODEX_HOME", "SOME_SECRET" })
+                env[key] = "PRIVATE";
+            LocalCli.ConfigureEnvironment(env, windows, ["bin"], root,
+                Path.Combine(root.FullName, "home"), Path.Combine(root.FullName, "codex"), Path.Combine(root.FullName, "tmp"));
+            Assert.DoesNotContain("PRIVATE", env.Values);
+            Assert.NotEqual(env["HOME"], env["CODEX_HOME"]);
+            Assert.Equal(windows, env.ContainsKey("USERPROFILE"));
+            foreach (var pair in env.Where(p => p.Key is not ("PATH" or "SystemRoot")))
+                Assert.StartsWith(root.FullName + Path.DirectorySeparatorChar, pair.Value);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
     [InlineData(true, false, false, "windows", "codex.exe")]
     [InlineData(false, true, false, "wsl", "codex")]
     [InlineData(false, false, true, "linux_isolated", "codex")]
@@ -29,6 +52,24 @@ public class PolicyTests
     [InlineData(false, "relative", false)]
     public void OnlyAbsoluteLocalPaths(bool windows, string path, bool allowed) =>
         Assert.Equal(allowed, LocalCli.LocalDirectory(windows, path));
+
+    [Fact]
+    public void AuthLinkTracksOnlyTheSyntheticFile()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var source = Path.Combine(root.FullName, "fixture");
+            var link = Path.Combine(root.CreateSubdirectory("isolated").FullName, "auth.json");
+            File.WriteAllText(source, "first");
+            LocalCli.LinkAuth(source, link);
+            File.WriteAllText(source, "updated");
+            Assert.Equal("updated", File.ReadAllText(link));
+            File.Delete(link);
+            Assert.Equal("updated", File.ReadAllText(source));
+        }
+        finally { root.Delete(true); }
+    }
 
     [Fact]
     public async Task NoDirectRunOrScenarioBypass()

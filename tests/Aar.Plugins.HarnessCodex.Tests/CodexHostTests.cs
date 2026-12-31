@@ -84,6 +84,12 @@ public class CodexHostTests : IAsyncLifetime
             Environment.SetEnvironmentVariable(key, value);
         }
         Set("PATH", AppContext.BaseDirectory + ":" + Environment.GetEnvironmentVariable("PATH"));
+        File.WriteAllText(Path.Combine(root, "auth.json"), "synthetic");
+        File.WriteAllText(Path.Combine(root, "config.toml"), "PRIVATE");
+        Set("XDG_CONFIG_HOME", root);
+        Set("DSH_HOME", root);
+        Set("HOME", root);
+        Set("SHELL", "/bin/false");
         Set("CODEX_HOME", root);
         Set("AAR_ADMIN_TOKEN", "PRIVATE");
         Set("EXAMPLE_API_KEY", "PRIVATE");
@@ -162,18 +168,168 @@ public class CodexHostTests : IAsyncLifetime
         throw new TimeoutException();
     }
 
+    void Mode(string mode) => File.WriteAllText(Path.Combine(root, "mode"), mode);
     [LinuxFact]
-    public async Task RestrictedProviderDoesNotInterceptOtherRuns()
+    public async Task DirectRunRechecksAuthenticationAndModel()
+    {
+        var provider = new Aar.Plugins.HarnessCodex.Provider();
+        provider.Initialize(new Context(default));
+        try
+        {
+            async Task<string?> Run(string model)
+            {
+                var payload = JsonSerializer.SerializeToElement(new { runId = "direct", input = "test", model,
+                    timeoutMs = 5000, allowedTools = Array.Empty<string>() });
+                var reply = await provider.HandleAsync(new("provider", "provider.run", payload, "test"), null, default);
+                Assert.Equal("failed", reply.Body.GetProperty("type").GetString());
+                return reply.Body.GetProperty("errorCode").GetString();
+            }
+            Assert.Equal("model_unavailable", await Run("unknown"));
+            Mode("logout");
+            Assert.Equal("codex_login_required", await Run("demo"));
+            Assert.False(File.Exists(Path.Combine(root, "sessions")));
+        }
+        finally { await provider.DeactivateAsync(default); }
+    }
+
+    [LinuxFact]
+    public async Task MissingFileAndUnknownModelNeverStartAThread()
+    {
+        await Install("harness-daemon", "harness-codex");
+        var file = Path.Combine(root, "auth.json");
+        File.Move(file, file + ".disabled");
+        var unavailable = await Call("providers.probe", new { providerKey = Codex });
+        Assert.Equal("unavailable", unavailable["availability"]!.ToString());
+        Assert.Contains("codex_auth_file_missing", unavailable["diagnostics"]!.ToString());
+        File.Move(file + ".disabled", file);
+        var run = await Call("runs.start", new { providerKey = Codex, sessionId = "s",
+            requestId = "missing", input = "test", model = "absent" });
+        Assert.Equal("model_unavailable", run["errorCode"]!.ToString());
+        Assert.False(File.Exists(Path.Combine(root, "sessions")));
+    }
+
+    [LinuxTheory]
+    [InlineData("cancel")]
+    [InlineData("timeout")]
+    [InlineData("stop")]
+    [InlineData("caller")]
+    [InlineData("deactivate")]
+    public async Task StopActiveTurn(string action)
+    {
+        Mode("slow");
+        var provider = new Aar.Plugins.HarnessCodex.Provider();
+        using var caller = new CancellationTokenSource();
+        using var stop = new CancellationTokenSource();
+        provider.Initialize(new Context(stop.Token));
+        var payload = JsonSerializer.SerializeToElement(new { runId = "running", input = "test", model = "demo",
+            timeoutMs = action == "timeout" ? 1500 : 10000, allowedTools = Array.Empty<string>() });
+        var stream = new Frames();
+        try
+        {
+            var pending = provider.HandleAsync(new("provider", "provider.run", payload, "test"), stream, caller.Token);
+            var pid = await stream.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            if (action == "caller") caller.Cancel();
+            if (action == "stop") stop.Cancel();
+            if (action == "deactivate") await provider.DeactivateAsync(default);
+            if (action == "cancel")
+                await provider.HandleAsync(new("provider", "provider.cancel", payload, "test"), null, default);
+            var end = await pending.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Equal(action == "timeout" ? "timed_out" : "cancelled", end.Body.GetProperty("type").GetString());
+            Assert.Equal(pid.ToString(), File.ReadAllText(Path.Combine(root, "interrupted")));
+            Assert.Single(stream.Items);
+            Assert.False(Directory.Exists(File.ReadAllLines(Path.Combine(root, "sessions")).Single()));
+        }
+        finally { await provider.DeactivateAsync(default); }
+    }
+
+    sealed class Frames : IPortStreamWriter
+    {
+        public TaskCompletionSource<int> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public List<JsonElement> Items { get; } = [];
+        public ValueTask WriteAsync(JsonElement item, CancellationToken token)
+        {
+            Items.Add(item);
+            if (item.GetProperty("type").GetString() == "started") Started.TrySetResult(item.GetProperty("pid").GetInt32());
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [LinuxFact]
+    public async Task DshCanBeInstalledAlongsideCodex()
+    {
+        await Install("harness-daemon", "harness-codex", "harness-dsh");
+        var providers = (await Call("providers.list"))["providers"]!.AsArray();
+        Assert.Contains(providers, p => p!["providerKey"]!.ToString() == "aar.harness.dsh/main/provider");
+        Assert.Contains(providers, p => p!["providerKey"]!.ToString() == Codex && p["availability"]!.ToString() == "available");
+        Assert.Equal("completed", (await Wait(await Start(Codex)))["status"]!.ToString());
+    }
+
+
+    [LinuxTheory]
+    [InlineData("unsafe", "restricted")]
+    [InlineData("mcp", "restricted")]
+    [InlineData("rpc", "restricted")]
+    [InlineData("tool", "restricted")]
+    [InlineData("disconnect", "failed")]
+    public async Task GuardTurn(string mode, string expected)
+    {
+        await Install("harness-daemon", "harness-codex");
+        Mode(mode);
+        var result = await Wait(await Start(Codex));
+        Assert.Equal(expected, result["status"]!.ToString());
+        if (expected == "restricted") Assert.Equal("cannot_enforce_restriction", result["errorCode"]!.ToString());
+        if (mode is "unsafe" or "mcp") Assert.False(File.Exists(Path.Combine(root, "turn")));
+        if (mode == "rpc") Assert.True(File.Exists(Path.Combine(root, "denied")));
+        if (mode is "rpc" or "tool") Assert.True(File.Exists(Path.Combine(root, "interrupted")));
+        Assert.DoesNotContain("LATE", result.ToString());
+        Assert.DoesNotContain("PRIVATE", result.ToString());
+    }
+
+    [LinuxTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IndependentAfterStop(bool timeout)
+    {
+        await Install("harness-daemon", "harness-codex");
+        Mode("slow");
+        var first = await Start(Codex, timeoutMs: timeout ? 1500 : 10000);
+        var started = await Wait(first, true);
+        var pid = (int)started["pid"]!;
+        if (!timeout) await Call("runs.cancel", new { runId = first["runId"]!.ToString() });
+        var end = await Wait(first);
+        Assert.Equal(timeout ? "timed_out" : "cancelled", end["status"]!.ToString());
+        Assert.DoesNotContain("LATE", end.ToString());
+        var firstRoot = File.ReadAllLines(Path.Combine(root, "sessions")).Single();
+        using var limit = new CancellationTokenSource(2500);
+        while (Directory.Exists(firstRoot)) await Task.Delay(10, limit.Token);
+        Assert.Equal(pid.ToString(), File.ReadAllText(Path.Combine(root, "interrupted")));
+        try { using var child = Process.GetProcessById(pid); Assert.True(child.HasExited); }
+        catch (ArgumentException) { }
+        Mode("ok");
+        var next = await Wait(await Start(Codex, requestId: "two"));
+        Assert.Equal("completed", next["status"]!.ToString());
+        var frames = next["frames"]!.AsArray();
+        Assert.Equal(new[] { "started", "delta", "delta", "completed" }, frames.Select(f => f!["type"]!.ToString()));
+        Assert.Equal("first", frames[1]!["text"]!.ToString());
+        Assert.Equal("session", frames[2]!["text"]!.ToString());
+        var roots = File.ReadAllLines(Path.Combine(root, "sessions"));
+        Assert.Equal(2, roots.Distinct().Count());
+        Assert.All(roots, path => Assert.False(Directory.Exists(path)));
+        Assert.Equal("synthetic", File.ReadAllText(Path.Combine(root, "auth.json")));
+    }
+
+    [LinuxFact]
+    public async Task DisconnectDoesNotInterceptOtherRuns()
     {
         await Install("harness-daemon", "harness-codex", "synthetic-harness-alpha");
         Assert.Equal(2, (await Call("providers.list"))["providers"]!.AsArray().Count);
-        var blocked = await Start(Codex);
-        Assert.Equal("restricted", blocked["status"]!.ToString());
-        Assert.Equal("cannot_enforce_restriction", blocked["errorCode"]!.ToString());
-        Assert.Single((await Wait(blocked))["frames"]!.AsArray());
+        Mode("slow");
+        var codex = await Start(Codex);
+        await Wait(codex, true);
         var other = await Start(Alpha, "slow", "other");
         await Wait(other, true);
         Edit(new PluginAction("disconnect", From: Main + "providers", To: Codex));
+        Assert.Equal("cancelled", (await Wait(codex))["status"]!.ToString());
         Assert.Equal("provider_unavailable", (await Start(Codex, requestId: "missing"))["errorCode"]!.ToString());
         var cancelled = await Call("runs.cancel", new { runId = other["runId"]!.ToString() });
         Assert.Equal("cancelled", cancelled["status"]!.ToString());
@@ -218,21 +374,21 @@ public class CodexHostTests : IAsyncLifetime
                 Assert.Contains("同一用户", messages[2]);
                 Assert.Contains("codex login status", messages[2]);
                 Assert.Contains("探测能力", messages[2]);
-                Assert.Contains("登录不能解除工具限制", messages[2]);
+                Assert.DoesNotContain("登录不能解除工具限制", messages[2]);
             }
             else Assert.Single(messages);
 
             File.WriteAllText(path, "ok");
             var recovered = await Read(describe);
             Assert.Equal("authenticated", recovered["authState"]!.ToString());
-            Assert.Equal("restricted", recovered["availability"]!.ToString());
-            Assert.Equal(new[] { "cannot_enforce_restriction" }, recovered["diagnostics"]!.Deserialize<string[]>());
+            Assert.Equal("available", recovered["availability"]!.ToString());
+            Assert.Equal(Array.Empty<string>(), recovered["diagnostics"]!.Deserialize<string[]>());
         }
         var provider = new Aar.Plugins.HarnessCodex.Provider();
         provider.Initialize(new Context(default));
         try
         {
-            var payload = JsonSerializer.SerializeToElement(new { runId = "one", allowedTools = Array.Empty<string>() });
+            var payload = JsonSerializer.SerializeToElement(new { runId = "one", allowedTools = new[] { "shell" } });
             var reply = await provider.HandleAsync(new("provider", "provider.run", payload, "test"), null, default);
             Assert.Equal("restricted", reply.Body.GetProperty("type").GetString());
             Assert.Equal("cannot_enforce_restriction", reply.Body.GetProperty("errorCode").GetString());
@@ -264,6 +420,7 @@ public class CodexHostTests : IAsyncLifetime
         var messages = failed["diagnostics"]!.Deserialize<string[]>()!;
         Assert.Contains(diagnostic, messages);
         Assert.DoesNotContain(root, failed.ToString());
+        if (mode == "timeout") Assert.Contains(messages, text => text.Contains("探测能力"));
         if (mode != "logout") Assert.DoesNotContain("codex_login_required", messages);
         if (mode is "home" or "missing" or "old" or "logout")
         {
@@ -284,16 +441,16 @@ public class CodexHostTests : IAsyncLifetime
             {
                 Assert.Contains("同一环境", hint);
                 Assert.Contains("codex login status", hint);
-                Assert.Contains("登录不能解除工具限制", hint);
+                Assert.DoesNotContain("登录不能解除工具限制", hint);
             }
         }
         Assert.DoesNotContain("PRIVATE", failed.ToString());
         File.WriteAllText(path, "ok");
         var result = await Probe();
-        Assert.Equal(new[] { "cannot_enforce_restriction" }, result["diagnostics"]!.Deserialize<string[]>());
+        Assert.Equal(Array.Empty<string>(), result["diagnostics"]!.Deserialize<string[]>());
         Assert.Equal("authenticated", result["authState"]!.ToString());
-        Assert.Equal("unsupported", result["toolPolicyState"]!.ToString());
-        Assert.Equal("restricted", result["availability"]!.ToString());
+        Assert.Equal("enforced", result["toolPolicyState"]!.ToString());
+        Assert.Equal("available", result["availability"]!.ToString());
         Assert.Equal("demo", Assert.Single(result["models"]!.AsArray())!.ToString());
         Assert.DoesNotContain(root, result.ToString());
     }
