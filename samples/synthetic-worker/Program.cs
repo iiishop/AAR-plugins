@@ -18,7 +18,7 @@ void Send(string type, string? text = null) =>
     Console.WriteLine(JsonSerializer.Serialize(new { type, text }));
 Send("status", "environment_clean");
 if (scenario == "crash") return 7;
-Send("delta", provider);
+Send("delta", provider + " · ");
 await Task.Delay(scenario == "slow" ? 60000 : 180);
 Send("delta", text);
 await Task.Delay(100);
