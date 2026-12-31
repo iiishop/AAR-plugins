@@ -3,6 +3,7 @@
   <PropertyGroup><AssemblyName>Aar.Daemon.Tests</AssemblyName></PropertyGroup>
   <ItemGroup>
     <None Update="codex" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="loopback.cjs" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="../../plugins/harness-codex/*.cs" />
     <ProjectReference Include="$(AarRepo)/backend/src/Aar.Daemon/Aar.Daemon.csproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />

@@ -16,9 +16,10 @@ internal sealed class Turn(string runId, string input, IPortStreamWriter? stream
         var thread = await rpc.Call("thread/start", new
         {
             ephemeral = true, environments = Array.Empty<object>(), dynamicTools = Array.Empty<object>(),
-            sandbox = "read-only", approvalPolicy = "never", model
+            sandbox = "read-only", approvalPolicy = "never", modelProvider = LocalCli.ProviderId, model
         }, token);
-        if (!thread.TryGetProperty("sandbox", out var sandbox) ||
+        if (!thread.TryGetProperty("modelProvider", out var provider) || provider.GetString() != LocalCli.ProviderId ||
+            !thread.TryGetProperty("sandbox", out var sandbox) ||
             !sandbox.TryGetProperty("type", out var kind) || kind.GetString() != "readOnly" ||
             !sandbox.TryGetProperty("networkAccess", out var network) || network.ValueKind != JsonValueKind.False ||
             !thread.TryGetProperty("approvalPolicy", out var approval) || approval.GetString() != "never" ||
@@ -48,9 +49,15 @@ internal sealed class Turn(string runId, string input, IPortStreamWriter? stream
             {
                 var message = await rpc.Read(token);
                 if (!message.TryGetProperty("method", out var method) ||
-                    method.GetString() is not ("item/agentMessage/delta" or "turn/completed")) continue;
+                    method.GetString() is not ("error" or "item/agentMessage/delta" or "turn/completed")) continue;
                 var data = message.GetProperty("params");
                 if (data.GetProperty("threadId").GetString() != threadId) continue;
+                if (method.GetString() == "error")
+                {
+                    if (data.GetProperty("turnId").GetString() == turnId)
+                        throw new ProbeException("codex_stream_interrupted");
+                    continue;
+                }
                 if (method.GetString() == "item/agentMessage/delta")
                 {
                     if (data.GetProperty("turnId").GetString() == turnId)

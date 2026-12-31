@@ -169,6 +169,50 @@ public class CodexHostTests : IAsyncLifetime
     }
 
     void Mode(string mode) => File.WriteAllText(Path.Combine(root, "mode"), mode);
+    [LinuxTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StreamErrorSealsPartialOutput(bool willRetry)
+    {
+        await Install("harness-daemon", "harness-codex");
+        Mode(willRetry ? "retry" : "error");
+        var failed = await Wait(await Start(Codex));
+        Assert.Equal("failed", failed["status"]!.ToString());
+        Assert.Equal("codex_stream_interrupted", failed["errorCode"]!.ToString());
+        Assert.Equal(new[] { "first", "session" }, Deltas(failed));
+        Assert.DoesNotContain("PRIVATE", failed.ToString());
+        Assert.True(File.Exists(Path.Combine(root, "interrupted")));
+    }
+
+    static string[] Deltas(JsonNode run) => run["frames"]!.AsArray()
+        .Where(f => f!["type"]!.ToString() == "delta").Select(f => f!["text"]!.ToString()).ToArray();
+
+    [LoopbackFact]
+    public async Task PublishedCliDoesNotReplayInterruptedResponses()
+    {
+        await Install("harness-daemon", "harness-codex");
+        File.WriteAllText(Path.Combine(root, "cli"), Environment.GetEnvironmentVariable("AAR_TEST_CODEX_CLI"));
+        File.WriteAllText(Path.Combine(root, "auth.json"), "{}");
+        Mode("loopback");
+        var requests = Path.Combine(root, "posts");
+        var sessions = Path.Combine(root, "sessions");
+        var failed = await Wait(await Start(Codex, sessionId: "first-input"));
+        Assert.Single(File.ReadAllLines(requests));
+        Assert.Equal("failed", failed["status"]!.ToString());
+        Assert.Equal(new[] { "one", "two" }, Deltas(failed));
+        var pid = (int)failed["frames"]![0]!["pid"]!;
+        try { using var child = Process.GetProcessById(pid); Assert.True(child.HasExited); }
+        catch (ArgumentException) { }
+        Assert.False(Directory.Exists(Assert.Single(File.ReadAllLines(sessions))));
+        var fresh = await Wait(await Start(Codex, requestId: "new", sessionId: "new-input"));
+        Assert.Equal("completed", fresh["status"]!.ToString());
+        Assert.Equal(new[] { "one", "two" }, Deltas(fresh));
+        Assert.Equal(new[] { "first", "new" }, File.ReadAllLines(requests));
+        var directories = File.ReadAllLines(sessions);
+        Assert.Equal(2, directories.Distinct().Count());
+        Assert.All(directories, path => Assert.False(Directory.Exists(path)));
+    }
+
     [LinuxFact]
     public async Task DirectRunRechecksAuthenticationAndModel()
     {
@@ -267,6 +311,7 @@ public class CodexHostTests : IAsyncLifetime
 
     [LinuxTheory]
     [InlineData("unsafe", "restricted")]
+    [InlineData("fallback", "restricted")]
     [InlineData("mcp", "restricted")]
     [InlineData("rpc", "restricted")]
     [InlineData("tool", "restricted")]
@@ -278,7 +323,7 @@ public class CodexHostTests : IAsyncLifetime
         var result = await Wait(await Start(Codex));
         Assert.Equal(expected, result["status"]!.ToString());
         if (expected == "restricted") Assert.Equal("cannot_enforce_restriction", result["errorCode"]!.ToString());
-        if (mode is "unsafe" or "mcp") Assert.False(File.Exists(Path.Combine(root, "turn")));
+        if (mode is "unsafe" or "mcp" or "fallback") Assert.False(File.Exists(Path.Combine(root, "turn")));
         if (mode == "rpc") Assert.True(File.Exists(Path.Combine(root, "denied")));
         if (mode is "rpc" or "tool") Assert.True(File.Exists(Path.Combine(root, "interrupted")));
         Assert.DoesNotContain("LATE", result.ToString());
@@ -469,5 +514,14 @@ sealed class LinuxTheoryAttribute : TheoryAttribute
     public LinuxTheoryAttribute()
     {
         if (!OperatingSystem.IsLinux()) Skip = "Requires the Linux stdio fixture";
+    }
+}
+
+sealed class LoopbackFactAttribute : FactAttribute
+{
+    public LoopbackFactAttribute()
+    {
+        if (!OperatingSystem.IsLinux() || string.IsNullOrEmpty(Environment.GetEnvironmentVariable("AAR_TEST_CODEX_CLI")))
+            Skip = "Set AAR_TEST_CODEX_CLI to the absolute path of codex-cli 0.177.3 on Linux";
     }
 }

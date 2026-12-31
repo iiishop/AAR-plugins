@@ -30,6 +30,7 @@ internal static class Probe
             "codex_auth_link_failed" => "无法隔离登录。请检查文件链接权限，Windows 可使用同卷 NTFS 临时目录，然后点击“探测能力”。",
             "codex_isolation_failed" => "无法创建隔离目录，请检查本机临时目录权限后重新探测。",
             Restriction => "请检查系统级 Codex 配置和工具限制后重新探测。",
+            "codex_stream_interrupted" => "本轮输出中断，已保留收到的文本，未自动重发。",
             "codex_timeout" => "本机 Codex 响应超时，请检查连接后点击“探测能力”。",
             "codex_cleanup_failed" => "隔离清理失败，请检查本机临时目录权限。",
             "model_unavailable" => "请选择当前模型列表中的模型。",

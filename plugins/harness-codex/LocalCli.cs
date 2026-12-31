@@ -6,6 +6,13 @@ namespace Aar.Plugins.HarnessCodex;
 
 internal static class LocalCli
 {
+    // Built-in provider IDs cannot be overridden. Keep the CLI-managed auth
+    // and default OpenAI endpoint, but use one HTTP attempt for this thread.
+    internal const string ProviderId = "aar_codex";
+    const string Transport = "model_providers." + ProviderId +
+        "={name=\"OpenAI\",wire_api=\"responses\",requires_openai_auth=true," +
+        "supports_websockets=false,request_max_retries=0,stream_max_retries=0}";
+
     internal static string Context(bool windows, bool wsl, bool isolated)
     {
         var platform = windows ? "windows" : wsl ? "wsl" : "linux";
@@ -72,7 +79,7 @@ internal static class LocalCli
         ConfigureEnvironment(info.Environment, windows, dirs, root, home, codex, temp);
         foreach (var arg in new[] { "app-server", "--stdio", "--enable", "skip_host_skill_discovery",
             "-c", "mcp_servers={}", "-c", "web_search=\"disabled\"", "-c", "cli_auth_credentials_store=\"file\"",
-            "-c", "project_root_markers=[]" }) info.ArgumentList.Add(arg);
+            "-c", "project_root_markers=[]", "-c", Transport }) info.ArgumentList.Add(arg);
         foreach (var feature in new[] { "hooks", "shell_tool", "plugins", "remote_plugin", "mcp_connection_sharing",
             "shell_snapshot", "unified_exec", "sleep_tool", "view_image", "goals", "multi_agent",
             "multi_agent_v2", "image_generation", "tool_search", "apps", "enable_mcp_apps", "skill_mcp_dependency_install" })

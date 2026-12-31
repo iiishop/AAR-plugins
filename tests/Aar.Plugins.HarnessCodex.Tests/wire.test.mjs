@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
+import { zstdDecompressSync } from 'node:zlib'
 import test from 'node:test'
 
 test('0.177.3 exposes message_user with empty environments and dynamicTools', () => run('empty'))
@@ -17,6 +18,9 @@ test('account and model discovery leaves configured MCP stopped', () => run('pro
 
 test('CODEX_HOME alone leaves user skills visible', () => run('home'))
 
+test('CLI ends a truncated stream without retrying the POST', () => run('truncated'))
+test('CLI does not replay a failed HTTP request', () => run('unavailable'))
+
 test('isolated CLI rejects message_user locally, interrupts and starts fresh', async () => {
   const first = await run('ask')
   const second = await run('fresh')
@@ -24,7 +28,8 @@ test('isolated CLI rejects message_user locally, interrupts and starts fresh', a
 })
 
 async function run(mode) {
-  const isolated = mode === 'home' || mode === 'ask' || mode === 'fresh'
+  const broken = mode === 'truncated' || mode === 'unavailable'
+  const isolated = broken || mode === 'home' || mode === 'ask' || mode === 'fresh'
   const cwd = mkdtempSync(join(tmpdir(), 'aar-wire-'))
   const marker = join(cwd, 'mcp-started')
   if (mode !== 'empty') {
@@ -64,8 +69,10 @@ async function run(mode) {
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST') return res.writeHead(404).end()
     requests++
-    let body = ''
-    for await (const part of req) body += part
+    const parts = []
+    for await (const part of req) parts.push(part)
+    const bytes = Buffer.concat(parts)
+    const body = (req.headers['content-encoding'] === 'zstd' ? zstdDecompressSync(bytes) : bytes).toString()
     bodies.push(body)
     const data = JSON.parse(body)
     tools = data.tools
@@ -73,6 +80,7 @@ async function run(mode) {
       rejected = data.input.some(x => x.type === 'function_call_output' && x.call_id === 'call_test' &&
         x.output === 'request_user_input is unavailable in Default mode')
     }
+    if (mode === 'unavailable') return res.writeHead(503).end()
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const emit = (type, fields) => res.write('data: ' + JSON.stringify({ type, ...fields }) + '\n\n')
     const response = { id: 'demo', status: 'in_progress', output: [] }
@@ -93,6 +101,7 @@ async function run(mode) {
       emit('response.output_text.delta', { item_id: item.id, delta, output_index: 0, content_index: 0 })
       await delay(100)
     }
+    if (mode === 'truncated') return res.end()
     if (mode === 'fresh') {
       item.content = [{ type: 'output_text', text: 'synthetic' }]
       emit('response.output_item.done', { item, output_index: 0 })
@@ -108,8 +117,9 @@ async function run(mode) {
   if (mode !== 'probe') disabled.push('view_image', 'goals', 'multi_agent', 'multi_agent_v2', 'image_generation')
   const args = ['app-server', '--stdio', ...disabled.flatMap(k => ['--disable', k]),
     '-c', 'mcp_servers={}']
-  if (mode !== 'probe') args.push('-c', 'web_search="disabled"', '-c', 'model_provider="demo"',
-    '-c', 'model_providers.demo={name="demo",base_url="' + endpoint + '",wire_api="responses",requires_openai_auth=false}'
+  if (mode !== 'probe') args.push('-c', 'web_search="disabled"',
+    '-c', 'model_providers.aar_codex={name="OpenAI",wire_api="responses",requires_openai_auth=true,' +
+      'supports_websockets=false,request_max_retries=0,stream_max_retries=0,base_url="' + endpoint + '"}'
   )
   if (isolated) args.push('--enable', 'skip_host_skill_discovery', '--disable', 'unified_exec',
     '--disable', 'apps', '--disable', 'enable_mcp_apps', '--disable', 'skill_mcp_dependency_install',
@@ -136,7 +146,7 @@ async function run(mode) {
         }
         assert.equal(existsSync(marker), false)
         send('thread/start', { ephemeral: true, environments: [], dynamicTools: [], sandbox: 'read-only',
-          approvalPolicy: 'never', model: 'gpt-5.4', modelProvider: 'demo' }, 2)
+          approvalPolicy: 'never', model: 'gpt-5.4', modelProvider: 'aar_codex' }, 2)
       }
       if (id === 2) {
         if (mode === 'probe') {
@@ -144,7 +154,7 @@ async function run(mode) {
           send('model/list', { cursor: null, includeHidden: false }, 3)
           continue
         }
-        assert.equal(result.modelProvider, 'demo')
+        assert.equal(result.modelProvider, 'aar_codex')
         assert.equal(result.sandbox.type, 'readOnly')
         threadId = result.thread.id
         if (isolated) {
@@ -171,11 +181,12 @@ async function run(mode) {
         break
       }
       if (id === 3) turnId = result.turn.id
+      if (method === 'error') assert.equal(params.willRetry, false)
       if (method === 'item/agentMessage/delta') {
         assert.equal(params.turnId, turnId)
         assert.equal(params.threadId, threadId)
         chunks.push(params.delta)
-        if (chunks.length === 2 && mode !== 'fresh') send('turn/interrupt', { threadId, turnId }, 4)
+        if (chunks.length === 2 && mode !== 'fresh' && !broken) send('turn/interrupt', { threadId, turnId }, 4)
       }
       if (method === 'turn/completed') {
         assert.equal(params.turn.id, turnId)
@@ -204,8 +215,8 @@ async function run(mode) {
       for (const name of ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'])
         assert.ok(tools.some(tool => tool.name === name), name)
     }
-    assert.deepEqual(chunks, ['syn', 'thetic'])
-    assert.equal(terminal, mode === 'fresh' ? 'completed' : 'interrupted')
+    assert.deepEqual(chunks, mode === 'unavailable' ? [] : ['syn', 'thetic'])
+    assert.equal(terminal, broken ? 'failed' : mode === 'fresh' ? 'completed' : 'interrupted')
     assert.ok(tools.some(tool => tool.name === 'message_user'))
     return threadId
   } finally {
