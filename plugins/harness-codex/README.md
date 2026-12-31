@@ -37,6 +37,6 @@ node --test tests/Aar.Plugins.HarnessCodex.Tests/wire.test.mjs
 ```
 
 - PluginHost 与 Daemon 集成测试使用协议夹具。覆盖流式运行、取消和超时回收、拦截、恢复和多提供方隔离。
-- 指定 AAR_TEST_CODEX_CLI 为可信的 codex-cli 0.177.3 绝对路径时，额外运行发布包断流回归。测试代理替换账户和模型回包并将请求定向本机回环，验证两段文本后断流只收到一次 POST，下一独立会话仍能完成。未设置时跳过该用例。
+- 指定 AAR_TEST_CODEX_CLI 为可信的 codex-cli 0.177.3 绝对路径时，额外运行发布包回归。测试代理替换账户和模型回包并将请求定向本机回环，验证断流、HTTP 401 和 503 每轮均只发送一次 POST，且下一独立会话正常完成。仅 401 对应的结构化 unauthorized 错误提示在宿主同一环境、同一用户下运行 codex login status，登录后点击“探测能力”。未设置时跳过这三项。
 - 最后一条命令需要真实 codex-cli 0.177.3。使用临时合成配置与本机回环 Responses 服务验证 MCP、技能隔离、文本增量、中断及下一轮完成。对照组证明只传空 MCP 表或只隔离 CODEX_HOME 均不充分。
 - Linux 发布包实测可识别本机 ChatGPT 登录和模型列表。该探测不发送推理请求。真实账号推理及 Windows、WSL 实机验证尚未运行。

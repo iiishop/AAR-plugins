@@ -169,6 +169,34 @@ public class CodexHostTests : IAsyncLifetime
     }
 
     void Mode(string mode) => File.WriteAllText(Path.Combine(root, "mode"), mode);
+
+    void AssertLoginAdvice(JsonNode failed)
+    {
+        Assert.Equal("failed", failed["status"]!.ToString());
+        Assert.Equal("codex_login_required", failed["errorCode"]!.ToString());
+        var messages = failed["diagnostics"]!.Deserialize<string[]>()!;
+        Assert.Equal("codex_login_required", messages[0]);
+        var hint = Assert.Single(messages.Skip(1));
+        Assert.Contains("同一环境", hint);
+        Assert.Contains("同一用户", hint);
+        Assert.Contains("codex login status", hint);
+        Assert.Contains("探测能力", hint);
+        Assert.DoesNotContain("PRIVATE", failed.ToString());
+        Assert.DoesNotContain(root, failed.ToString());
+    }
+
+    [LinuxTheory]
+    [InlineData("unauthorized")]
+    [InlineData("unauthorized-terminal")]
+    public async Task TurnAuthenticationFailureUsesStructuredCode(string mode)
+    {
+        await Install("harness-daemon", "harness-codex");
+        Mode(mode);
+        var failed = await Wait(await Start(Codex));
+        AssertLoginAdvice(failed);
+        Assert.Empty(Deltas(failed));
+    }
+
     [LinuxTheory]
     [InlineData(true)]
     [InlineData(false)]
@@ -188,18 +216,35 @@ public class CodexHostTests : IAsyncLifetime
         .Where(f => f!["type"]!.ToString() == "delta").Select(f => f!["text"]!.ToString()).ToArray();
 
     [LoopbackFact]
-    public async Task PublishedCliDoesNotReplayInterruptedResponses()
+    public Task PublishedCliDoesNotReplayInterruptedResponses() => CheckRecovery(null);
+
+    [LoopbackFact]
+    public Task LoginAdviceAfterTurnStarts() => CheckRecovery(401);
+
+    [LoopbackFact]
+    public Task ServiceUnavailableDoesNotSuggestLogin() => CheckRecovery(503);
+
+    async Task CheckRecovery(int? httpError)
     {
         await Install("harness-daemon", "harness-codex");
         File.WriteAllText(Path.Combine(root, "cli"), Environment.GetEnvironmentVariable("AAR_TEST_CODEX_CLI"));
         File.WriteAllText(Path.Combine(root, "auth.json"), "{}");
+        if (httpError.HasValue) File.WriteAllText(Path.Combine(root, "http-error"), httpError.Value.ToString());
         Mode("loopback");
         var requests = Path.Combine(root, "posts");
         var sessions = Path.Combine(root, "sessions");
         var failed = await Wait(await Start(Codex, sessionId: "first-input"));
         Assert.Single(File.ReadAllLines(requests));
         Assert.Equal("failed", failed["status"]!.ToString());
-        Assert.Equal(new[] { "one", "two" }, Deltas(failed));
+        if (httpError.HasValue) Assert.Empty(Deltas(failed));
+        else Assert.Equal(new[] { "one", "two" }, Deltas(failed));
+        if (httpError == 401) AssertLoginAdvice(failed);
+        else
+        {
+            Assert.DoesNotContain("codex_login_required", failed.ToString());
+            Assert.DoesNotContain("codex login status", failed.ToString());
+            Assert.DoesNotContain("PRIVATE", failed.ToString());
+        }
         var pid = (int)failed["frames"]![0]!["pid"]!;
         try { using var child = Process.GetProcessById(pid); Assert.True(child.HasExited); }
         catch (ArgumentException) { }
@@ -207,6 +252,8 @@ public class CodexHostTests : IAsyncLifetime
         var fresh = await Wait(await Start(Codex, requestId: "new", sessionId: "new-input"));
         Assert.Equal("completed", fresh["status"]!.ToString());
         Assert.Equal(new[] { "one", "two" }, Deltas(fresh));
+        Assert.Empty(fresh["diagnostics"]!.AsArray());
+        Assert.Null(fresh["errorCode"]);
         Assert.Equal(new[] { "first", "new" }, File.ReadAllLines(requests));
         var directories = File.ReadAllLines(sessions);
         Assert.Equal(2, directories.Distinct().Count());

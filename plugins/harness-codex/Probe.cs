@@ -37,7 +37,7 @@ internal static class Probe
             _ => null
         };
         if (hint != null) messages.Add(hint);
-        if (authChecked && authState != "authenticated")
+        if (failureReason == "codex_login_required" || (authChecked && authState != "authenticated"))
         {
             if (failureReason != "codex_login_required") messages.Add("codex_login_required");
             messages.Add("请在与宿主同一环境中以同一用户身份运行 codex login status，在本机 Codex 完成登录后点击“探测能力”。");

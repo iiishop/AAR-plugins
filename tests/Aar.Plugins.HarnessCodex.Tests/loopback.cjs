@@ -19,6 +19,9 @@ module.exports = root => {
     const truncate = !existsSync(posts)
     const input = body.includes('first-input') ? 'first' : body.includes('new-input') ? 'new' : 'other'
     appendFileSync(posts, input + '\n')
+    const fault = join(root, 'http-error')
+    if (truncate && existsSync(fault))
+      return res.writeHead(Number(readFileSync(fault, 'utf8'))).end('PRIVATE unauthorized')
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const emit = (type, data) => res.write('data: ' + JSON.stringify({type,...data}) + '\n\n')
     const response = { id:'response', status:'in_progress', output:[] }

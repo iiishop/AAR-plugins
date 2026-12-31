@@ -48,7 +48,11 @@ createInterface({input:process.stdin}).on('line', line => {
     if (mode === 'disconnect') process.exit(5)
     if (mode === 'rpc') return send({id:'ask',method:'item/tool/requestUserInput',params:{}})
     if (mode === 'tool') return notify('item/started',{item:{type:'commandExecution'}})
-    notify('error',{turnId:'other',willRetry:true,error:{message:'PRIVATE'}})
+    const denied = {codexErrorInfo:'unauthorized',message:'PRIVATE '+source}
+    if (mode === 'unauthorized') return notify('error',{willRetry:false,error:denied})
+    if (mode === 'unauthorized-terminal')
+      return notify('turn/completed',{turn:{id:turnId,status:'failed',error:denied}})
+    notify('error',{turnId:'other',willRetry:false,error:denied})
     notify('item/agentMessage/delta',{threadId:'other',delta:'PRIVATE'})
     notify('item/agentMessage/delta',{turnId:'other',delta:'PRIVATE'})
     notify('item/agentMessage/delta',{delta:'first'})

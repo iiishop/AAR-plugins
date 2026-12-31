@@ -5,6 +5,11 @@ namespace Aar.Plugins.HarnessCodex;
 
 internal sealed class Turn(string runId, string input, IPortStreamWriter? stream)
 {
+    static bool IsUnauthorized(JsonElement payload) =>
+        payload.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object &&
+        error.TryGetProperty("codexErrorInfo", out var info) && info.ValueKind == JsonValueKind.String &&
+        info.GetString() == "unauthorized";
+
     async Task Write(object frame, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -55,7 +60,7 @@ internal sealed class Turn(string runId, string input, IPortStreamWriter? stream
                 if (method.GetString() == "error")
                 {
                     if (data.GetProperty("turnId").GetString() == turnId)
-                        throw new ProbeException("codex_stream_interrupted");
+                        throw new ProbeException(IsUnauthorized(data) ? "codex_login_required" : "codex_stream_interrupted");
                     continue;
                 }
                 if (method.GetString() == "item/agentMessage/delta")
@@ -73,6 +78,7 @@ internal sealed class Turn(string runId, string input, IPortStreamWriter? stream
                 {
                     case "completed": return;
                     case "interrupted": throw new ProbeException("cancelled");
+                    case "failed" when IsUnauthorized(turn): throw new ProbeException("codex_login_required");
                     default: throw new ProbeException("codex_turn_failed");
                 }
             }
