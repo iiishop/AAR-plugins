@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <EmbeddedResource Include="bridge.mjs" LogicalName="bridge.mjs" />
+  </ItemGroup>
+</Project>
