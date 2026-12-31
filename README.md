@@ -25,3 +25,10 @@ dotnet publish samples/synthetic-harness-beta -c Release -o dist/synthetic-harne
 每个 dist 子目录是完整包，分别复制至宿主插件目录，扫描、核对摘要、授权、启用并重启。更新时整体替换对应目录，避免残留旧文件。插件不携带宿主 SDK。仅安装 [Harness Daemon](plugins/harness-daemon/README.md) 即可启动，两个合成提供方仅供隔离验证。
 
 测试通过宿主已有的友元程序集名调用真实 PluginHost，使用临时数据目录与独立发布包。测试会启动合成子进程，无需模型、个人配置或管理密钥。不要提交构建产物、会话记录、数据库或凭据。
+
+面板回归使用 Node.js 24 和 jsdom，模拟沙箱端口，覆盖同名路由、取消与迟到帧、回执丢失和断连选择。运行时插件无需 Node.js。
+
+```sh
+npm ci --prefix tests/ui
+node --test tests/ui/panel.test.mjs
+```

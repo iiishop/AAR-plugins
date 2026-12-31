@@ -9,3 +9,4 @@ TestResults/
 .env*
 *.user
 *.nupkg
+node_modules/
