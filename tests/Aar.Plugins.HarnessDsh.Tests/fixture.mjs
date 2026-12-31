@@ -1,9 +1,10 @@
-// Synthetic installation only. No network, stored secrets or user profiles.
-import { readFileSync, appendFileSync } from 'node:fs'
+// Synthetic installation only. No external network, secrets or user profiles.
+import { readFileSync, writeFileSync } from 'node:fs'
+import { connect } from 'node:net'
+import { once } from 'node:events'
 import { join } from 'node:path'
 const root = process.argv[2]
 const mode = readFileSync(join(root, 'mode'), 'utf8')
-const mark = value => appendFileSync(join(root, 'calls'), value + '\n')
 const wait = () => new Promise(resolve => setTimeout(resolve, 60000))
 globalThis.fetch = async url => {
   if (url.endsWith("/messages")) return new Response()
@@ -22,6 +23,12 @@ export class Context {
   get(key) { if (mode === 'tools' && key === 'tools') return {} }
   plugin(plugin, config) {
     if (config.dshHome && (config.watch !== false || config.dshHome === process.cwd())) throw Error()
+    // DSH checks for migrations during initialization, even with watch disabled.
+    if (config.dshHome && mode === 'store') {
+      const path = join(config.dshHome, '.credentials.yaml')
+      const text = readFileSync(path, 'utf8')
+      if (!text.startsWith('version:')) writeFileSync(path, 'version: 1\nrefs:\n  ' + text)
+    }
   }
   async listModels(provider) {
     if (provider === 'deepseek-account' || mode === 'signedout') return []
@@ -30,7 +37,10 @@ export class Context {
     return ['fixture', 'second', 'fallback'].map(id => ({ id, provider, inputModalities: ['text'] }))
   }
   async *stream({ provider, model, messages, tools }) {
-    mark('stream')
+    // Count stream entries without giving the bridge any file write access.
+    const signal = connect(Number(readFileSync(join(root, 'port'), 'utf8')), '127.0.0.1')
+    await once(signal, 'connect')
+    signal.end()
     const input = messages[0].content[0].text
     if (provider !== 'deepseek-official' || tools.length || messages.length !== 1 ||
         messages[0].role !== 'user' || messages[0].content[0].type !== 'text' || process.argv.includes(input))

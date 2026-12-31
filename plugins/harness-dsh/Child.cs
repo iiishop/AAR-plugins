@@ -43,6 +43,26 @@ internal sealed record Outcome(string? Error, string[] Models)
 
 internal static class Bridge
 {
+    // Node 25 introduced a separate network permission. Check the selected
+    // binary before loading DSH so an unsupported flag never retries a run.
+    static async Task<bool?> NetworkFlag(string node, string folder, CancellationToken token)
+    {
+        var info = Child.StartInfo(node, folder);
+        info.ArgumentList.Add("--permission");
+        info.ArgumentList.Add("--print");
+        info.ArgumentList.Add("process.allowedNodeEnvironmentFlags.has('--allow-net')");
+        using var process = Process.Start(info)!;
+        try
+        {
+            var drain = process.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
+            var answer = await process.StandardOutput.ReadLineAsync(token);
+            await process.WaitForExitAsync(token);
+            await drain;
+            return process.ExitCode == 0 && bool.TryParse(answer, out var needed) ? needed : null;
+        }
+        finally { await Child.Reap(process); }
+    }
+
     internal static async Task<Outcome> Invoke(Installation install, string? model, string? input, Func<int, Task> started,
         Func<string, Task> delta, CancellationToken token)
     {
@@ -55,6 +75,8 @@ internal static class Bridge
         var folder = Directory.CreateTempSubdirectory("aar-dsh-");
         try
         {
+            if (await NetworkFlag(install.Node, folder.FullName, token) is not bool needsNet)
+                return Outcome.Fail("unsupported_runtime");
             var path = Path.Combine(folder.FullName, "bridge.mjs");
             using (var source = typeof(Bridge).Assembly.GetManifestResourceStream("bridge.mjs")!)
             using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
@@ -62,6 +84,12 @@ internal static class Bridge
 
             var info = Child.StartInfo(install.Node, folder.FullName);
             info.Environment["DSH_HOME"] = folder.FullName;
+            // No filesystem writes, including lock creation and atomic replacement.
+            info.ArgumentList.Add("--permission");
+            if (needsNet) info.ArgumentList.Add("--allow-net");
+            info.ArgumentList.Add("--allow-fs-read=" + root);
+            info.ArgumentList.Add("--allow-fs-read=" + folder.FullName);
+            info.ArgumentList.Add("--allow-fs-read=" + Path.Combine(install.Home, ".credentials.yaml"));
             foreach (var arg in new[] { "--no-global-search-paths", path, root, install.Home, input == null ? "probe" : "run" })
                 info.ArgumentList.Add(arg);
             token.ThrowIfCancellationRequested();
@@ -96,7 +124,7 @@ internal static class Bridge
                 case "error":
                     return Outcome.Fail(body.GetProperty("code").GetString() switch
                     {
-                        "signed_out" or "incompatible_version" or "bridge_missing" or "unsupported_runtime" or
+                        "signed_out" or "credential_store_read_only" or "incompatible_version" or "bridge_missing" or "unsupported_runtime" or
                         "listing_failed" or "no_models" or "inference_failed" or "truncated" or "invalid_stream"
                             => body.GetProperty("code").GetString()!,
                         _ => "invalid_stream"

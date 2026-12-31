@@ -3,6 +3,8 @@ using Aar.Daemon;
 using Aar.Contracts;
 using HarnessDsh;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -18,7 +20,7 @@ public sealed class ProviderTests : IAsyncLifetime
     PluginHost host = null!;
     HostPaths Paths => new(root, Path.Combine(root, "plugins"));
     string Package => Path.Combine(root, "node_modules", "@deepseek-ai", "dsh");
-    string Calls => Path.Combine(Package, "calls");
+    readonly TcpListener calls = new(IPAddress.Loopback, 0);
     void Mode(string mode) => File.WriteAllText(Path.Combine(Package, "mode"), mode);
 
     void Set(string key, string value)
@@ -56,6 +58,8 @@ public sealed class ProviderTests : IAsyncLifetime
                 ? File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixture.mjs"))
                 : "export const parseModelListing = x => x");
         }
+        calls.Start();
+        Write(Package, "port", ((IPEndPoint)calls.LocalEndpoint).Port.ToString());
         Mode("normal");
         Set("PATH", root + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH"));
         Set("DSH_HOME", root);
@@ -69,6 +73,7 @@ public sealed class ProviderTests : IAsyncLifetime
         try { if (host != null) await host.StopAsync(); }
         finally
         {
+            calls.Stop();
             foreach (var pair in saved) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
             Directory.Delete(root, true);
         }
@@ -142,6 +147,39 @@ public sealed class ProviderTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ListPreservesLocalStoreAndRecoversAfterUserUpgrade()
+    {
+        await Install();
+        Mode("store");
+        var file = Path.Combine(root, ".credentials.yaml");
+        const string legacy = "SYNTHETIC_REF: placeholder\n";
+        File.WriteAllText(file, legacy);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        var originalTime = File.GetLastWriteTimeUtc(file);
+        var listed = Assert.Single((await Call("providers.list"))["providers"]!.AsArray())!;
+        Assert.Equal(legacy, File.ReadAllText(file));
+        var probed = await Call("providers.probe", new { providerKey = Dsh });
+        direct.Initialize(new Context());
+        var run = await Invoke("provider.run", Request());
+        Assert.Equal(legacy, File.ReadAllText(file));
+        Assert.Equal(originalTime, File.GetLastWriteTimeUtc(file));
+        foreach (var result in new[] { listed, probed, JsonSerializer.SerializeToNode(run.Body)! })
+        {
+            Assert.Equal("failed", result["status"]!.ToString());
+            Assert.Equal("credential_store_read_only", result["diagnostics"]![0]!.ToString());
+            Assert.DoesNotContain("placeholder", result.ToString());
+            Assert.DoesNotContain(root, result.ToString());
+        }
+        Assert.False(calls.Pending());
+
+        const string current = "version: 1\nrefs:\n  SYNTHETIC_REF: placeholder\n";
+        File.WriteAllText(file, current);
+        Assert.Equal("available", (await Call("providers.probe", new { providerKey = Dsh }))["availability"]!.ToString());
+        Assert.Equal("completed", (await Wait(await Start()))["status"]!.ToString());
+        Assert.Equal(current, File.ReadAllText(file));
+    }
+
+    [Fact]
     public async Task SingleProviderAndFreshModelCheck()
     {
         await Install();
@@ -150,14 +188,16 @@ public sealed class ProviderTests : IAsyncLifetime
         Assert.Equal("available", item["availability"]!.ToString());
         Assert.Equal(new[] { "fixture", "second" }, item["models"]!.Deserialize<string[]>());
         Assert.Equal("model_unavailable", (await Start(model: "fallback"))["errorCode"]!.ToString());
-        Assert.False(File.Exists(Calls));
+        Assert.False(calls.Pending());
         var done = await Wait(await Start(model: "second"));
         Assert.Equal("completed", done["status"]!.ToString());
         var frames = done["frames"]!.AsArray();
         Assert.Equal(new[] { "started", "delta", "delta", "completed" }, frames.Select(f => f!["type"]!.ToString()));
         Assert.Equal("second:", frames[1]!["text"]!.ToString());
         Assert.Equal("你好\n--patch x", frames[2]!["text"]!.ToString());
-        Assert.Single(File.ReadAllLines(Calls));
+        Assert.True(calls.Pending());
+        using var signal = await calls.AcceptTcpClientAsync();
+        Assert.False(calls.Pending());
         Assert.DoesNotContain("PRIVATE", done.ToString());
         Assert.DoesNotContain(root, done.ToString());
     }
@@ -188,7 +228,7 @@ public sealed class ProviderTests : IAsyncLifetime
             Assert.Equal("cannot_enforce_restriction", item["errorCode"]!.ToString());
         }
         Assert.Equal(availability == "restricted" ? "restricted" : "failed", (await Start())["status"]!.ToString());
-        Assert.False(File.Exists(Calls));
+        Assert.False(calls.Pending());
         Assert.Equal("available", (await Call("providers.probe", new { providerKey = Other }))["availability"]!.ToString());
         Mode("normal");
         Manifest("0.2.1-rc.5");
@@ -289,7 +329,7 @@ public sealed class ProviderTests : IAsyncLifetime
         Assert.Equal(400, (await Invoke("provider.probe", new { providerKey = Other })).Status);
         Assert.Equal(400, (await Invoke("provider.probe", new { providerKey = Dsh, scenario = "normal" })).Status);
         Assert.Equal("restricted", (await Invoke("provider.run", Request("bash"))).Body.GetProperty("status").GetString());
-        Assert.False(File.Exists(Calls));
+        Assert.False(calls.Pending());
     }
 
     [Theory]
@@ -303,7 +343,7 @@ public sealed class ProviderTests : IAsyncLifetime
         Assert.Equal("available", probe.Body.GetProperty("availability").GetString());
         Mode(mode);
         Assert.Equal(expected, (await Invoke("provider.run", Request())).Body.GetProperty("status").GetString());
-        Assert.False(File.Exists(Calls));
+        Assert.False(calls.Pending());
     }
 
     sealed class Writer : IPortStreamWriter

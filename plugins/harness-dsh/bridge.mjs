@@ -54,6 +54,11 @@ async function guardedFetch(url, options) {
 }
 
 async function boot() {
+  // Refuse standalone launches without enforced write denial. watch:false
+  // disables reloads, but the credential service can still migrate on startup.
+  if (!process.execArgv.includes('--permission') || !process.permission ||
+      process.execArgv.some(arg => arg.startsWith('--allow-fs-write')) ||
+      process.permission.has('fs.write', join(credentialHome, '.credentials.yaml'))) stop('unsupported_runtime')
   verify(root, 'dsh', version)
   const { Context } = await load('cordis')
   transport = globalThis.fetch
@@ -63,7 +68,13 @@ async function boot() {
     'llm-deepseek-account', 'llm-deepseek-api-key']) {
     const plugin = await load('dsh-' + name)
     const config = name === 'credentials-local' ? { dshHome: credentialHome, watch: false } : {}
-    await ctx.plugin(plugin.default ?? plugin, config)
+    try {
+      await ctx.plugin(plugin.default ?? plugin, config)
+    } catch (error) {
+      if (name === 'credentials-local' && error.code === 'ERR_ACCESS_DENIED' &&
+          error.permission === 'FileSystemWrite') stop('credential_store_read_only')
+      throw error
+    }
   }
   if (!ctx.llm || !ctx.credentials || !ctx.deepseekAccount || ctx.get('tools') || ctx.get('session') ||
       typeof ctx.llm.stream !== 'function') stop('unsupported_runtime')
