@@ -265,6 +265,31 @@ public class HostTests : IAsyncLifetime
         await Call("runs.start", new { providerKey = Alpha, requestId = "bad", sessionId = "s", input = "x", allowedTools = new[] { "shell" } }, 400);
         Assert.Empty((await Call("runs.list"))["runs"]!.AsArray());
     }
+
+    [Theory]
+    [InlineData(128, 64, 200)]
+    [InlineData(129, 0, 400)]
+    [InlineData(0, 65, 400)]
+    public async Task ProbeAndStartShareLimits(int modelLength, int scenarioLength, int expected)
+    {
+        await Install("alpha");
+        var model = modelLength == 0 ? null : new string('m', modelLength);
+        var scenario = scenarioLength == 0 ? null : new string('s', scenarioLength);
+        var start = await Call("runs.start", new { providerKey = Alpha, model, scenario,
+            requestId = "limits", sessionId = "session", input = "test" }, expected);
+        var probe = await Call("providers.probe", new { providerKey = Alpha, model, scenario }, expected);
+        if (expected == 400)
+        {
+            Assert.Equal("invalid_request", probe["errorCode"]!.ToString());
+            Assert.Equal("invalid_request", start["errorCode"]!.ToString());
+            Assert.Empty((await Call("runs.list"))["runs"]!.AsArray());
+        }
+        else
+        {
+            Assert.Equal("ok", probe["status"]!.ToString());
+            Assert.NotNull(start["runId"]);
+        }
+    }
 }
 
 public sealed class Client : IPlugin, IPluginLifecycle

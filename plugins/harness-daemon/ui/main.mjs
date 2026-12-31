@@ -133,6 +133,9 @@ export function mount(root, host) {
     $('#notice').textContent = '正在读取连接…'
     items.forEach(render)
     try {
+      // The list can predate a lost receipt or cancellation even if it arrives later.
+      // Only reconcile providers idle when this refresh began.
+      const inFlight = new Set([...items.values()].filter(item => item.busy || item.pending))
       const [{ providers }, { runs }] = await Promise.all([call('providers.list'), call('runs.list')])
       if (disposed) return
       const previous = current?.key
@@ -146,7 +149,7 @@ export function mount(root, host) {
       for (const base of providers) {
         const item = items.get(base.providerKey) ?? add(base)
         item.base = base
-        if (!item.busy && !item.pending) {
+        if (!inFlight.has(item) && !item.busy && !item.pending) {
           item.probe = item.message = undefined
           // A lost acknowledgement may already have a terminal result. Never replay the write.
           const match = runs.find(r => r.providerKey === item.key &&

@@ -65,6 +65,8 @@ internal sealed class Runtime
     static PortResult Error(string errorCode, int http = 200) =>
         new(http, JsonSerializer.SerializeToElement(new { status = "rejected", errorCode, diagnostics = new[] { errorCode } }));
     static bool Valid(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 320;
+    static bool ValidTarget(string providerKey, string? model, string? scenario) =>
+        Valid(providerKey) && model is not { Length: > 128 } && scenario is not { Length: > 64 };
     sealed record Probe(string ProviderKey, string? Scenario = null, string? Model = null);
     sealed record Cursor(string RunId, int AfterSeq = 0, int WaitMs = 0);
 
@@ -87,7 +89,7 @@ internal sealed class Runtime
                     return Ok(new { status = "ok", providers });
                 case "providers.probe":
                     var probe = body.Deserialize<Probe>(Json)!;
-                    if (!Valid(probe.ProviderKey)) return Error("invalid_request", 400);
+                    if (!ValidTarget(probe.ProviderKey, probe.Model, probe.Scenario)) return Error("invalid_request", 400);
                     if (!Peers().Any(p => p.Endpoint == probe.ProviderKey)) return Error("provider_unavailable");
                     return new(200, await Describe(probe, "provider.probe", token));
                 case "runs.start":
@@ -143,8 +145,8 @@ internal sealed class Runtime
 
     async Task<PortResult> Start(string owner, Request req, IPortStreamWriter? stream, CancellationToken token)
     {
-        if (!Valid(req.ProviderKey) || !Valid(req.RequestId) || !Valid(req.SessionId)
-            || req.Input.Length > 8192 || req.TimeoutMs is < 100 or > 300000 || req.Model?.Length > 128 || req.Scenario?.Length > 64)
+        if (!ValidTarget(req.ProviderKey, req.Model, req.Scenario) || !Valid(req.RequestId) || !Valid(req.SessionId)
+            || req.Input.Length > 8192 || req.TimeoutMs is < 100 or > 300000)
             return Error("invalid_request", 400);
         Run run;
         bool created = false;

@@ -94,3 +94,33 @@ test('disconnect invalidates selection and stale probe, never silently retargets
   assert.equal($('#target').textContent, 'b')
   assert.equal($('#start').disabled, false)
 })
+
+test('an older empty snapshot cannot clear a later missing receipt', async t => {
+  const ack = Promise.withResolvers(), delayed = Promise.withResolvers()
+  let request, accepted
+  const { calls, $ } = await panel(t, {
+    'providers.list': async () => {
+      if (request) await delayed.promise
+      return { providers: [provider('a')] }
+    },
+    'runs.start': payload => { request = payload; return ack.promise },
+    'runs.list': () => ({ runs: accepted ? [{ ...run, runId: 'other' }, accepted] : [] }),
+    'runs.poll': () => new Promise(() => {}),
+  })
+  $('#start').click()
+  $('#refresh').click()
+  await settle()
+  assert.equal(calls.filter(c => c.operation === 'runs.list').length, 2)
+  accepted = { ...run, requestId: request.requestId }
+  ack.reject(Error('port_unavailable'))
+  await settle()
+  delayed.resolve()
+  await settle()
+  assert.equal($('#start').disabled, true, $('#detail').textContent)
+  $('#start').click()
+  $('#refresh').click()
+  await settle()
+  assert.equal($('#cancel').hidden, false)
+  assert.equal(calls.find(c => c.operation === 'runs.poll').payload.runId, 'r')
+  assert.equal(calls.filter(c => c.operation === 'runs.start').length, 1)
+})
