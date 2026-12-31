@@ -14,6 +14,15 @@ internal sealed record Report(string userContext, string installState, string au
 
 internal static class Probe
 {
+    const string SupportedVersion = "0.177.3";
+
+    static string[] FailureDiagnostics(string reason) => reason switch
+    {
+        "codex_install_required" => [reason, "请安装本机 Codex，确认宿主 PATH 包含其可执行文件所在目录，重启宿主后点击“探测能力”。"],
+        "codex_version_incompatible" => [reason, $"请在宿主环境运行 codex --version，确认本机 Codex 版本为 {SupportedVersion} 后点击“探测能力”。"],
+        _ => [reason]
+    };
+
     internal static async Task<Report> ReadAsync(CancellationToken stopping, CancellationToken caller)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(stopping, caller);
@@ -21,7 +30,7 @@ internal static class Probe
         var token = stop.Token;
         string context = "unknown", install = "unknown", auth = "unknown";
         Report Failure(string reason) => new(context, install, auth, "unknown", "unavailable",
-            "failed", "probe_failed", [reason], []);
+            "failed", "probe_failed", FailureDiagnostics(reason), []);
         DirectoryInfo? cwd = null;
         Report result;
         try
@@ -44,7 +53,7 @@ internal static class Probe
                 {
                     var rpc = new Stdio(process);
                     var hello = await rpc.Call("initialize", new { clientInfo = new { name = "aar_codex", version = "1.0.0" } }, token);
-                    if (hello.GetProperty("userAgent").GetString()?.Split(' ')[0] != "aar_codex/0.177.3")
+                    if (hello.GetProperty("userAgent").GetString()?.Split(' ')[0] != "aar_codex/" + SupportedVersion)
                         throw new ProbeException("codex_version_incompatible");
                     await process.StandardInput.WriteLineAsync("""{"method":"initialized"}""".AsMemory(), token);
                     var account = (await rpc.Call("account/read", new { refreshToken = false }, token)).GetProperty("account");
@@ -53,7 +62,8 @@ internal static class Probe
                     var models = await rpc.Models(token);
                     const string code = "cannot_enforce_restriction";
                     result = new(context, install, auth, "unsupported", "restricted", "restricted", code,
-                        auth == "authenticated" ? [code] : [code, "codex_login_required"], models);
+                        auth == "authenticated" ? [code] : [code, "codex_login_required",
+                            "请在与宿主同一环境中以同一用户身份运行 codex login status，在本机 Codex 完成登录后点击“探测能力”。登录不能解除工具限制。"], models);
                 }
                 finally
                 {

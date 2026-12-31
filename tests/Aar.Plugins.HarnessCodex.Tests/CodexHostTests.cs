@@ -186,6 +186,7 @@ public class CodexHostTests : IAsyncLifetime
     }
 
     [LinuxTheory]
+    [InlineData("missing", "unknown", "codex_install_required")]
     [InlineData("logout", "signed_out", "codex_login_required")]
     [InlineData("old", "unknown", "codex_version_incompatible")]
     [InlineData("fault", "unknown", "codex_rpc_error")]
@@ -197,26 +198,44 @@ public class CodexHostTests : IAsyncLifetime
         var path = Path.Combine(root, "mode");
         File.WriteAllText(path, mode);
         Task<JsonNode> Probe() => Call("providers.probe", new { providerKey = Codex });
+        var originalPath = Environment.GetEnvironmentVariable("PATH");
+        if (mode == "missing") Environment.SetEnvironmentVariable("PATH", root);
         var failed = await Probe();
+        Environment.SetEnvironmentVariable("PATH", originalPath);
         Assert.Equal(auth, failed["authState"]!.ToString());
-        Assert.Contains(diagnostic, failed["diagnostics"]!.ToString());
+        var messages = failed["diagnostics"]!.Deserialize<string[]>()!;
+        Assert.Contains(diagnostic, messages);
+        Assert.DoesNotContain(root, failed.ToString());
+        if (mode is "missing" or "old" or "logout")
+        {
+            var hint = Assert.Single(messages, message => message.Contains("探测能力"));
+            if (mode == "missing")
+            {
+                Assert.Equal("missing", failed["installState"]!.ToString());
+                Assert.Contains("宿主", hint);
+                Assert.Contains("PATH", hint);
+            }
+            if (mode == "old")
+            {
+                Assert.Contains("codex --version", hint);
+                Assert.Contains("0.177.3", hint);
+            }
+            if (mode == "logout")
+            {
+                Assert.Contains("同一环境", hint);
+                Assert.Contains("codex login status", hint);
+                Assert.Contains("登录不能解除工具限制", hint);
+            }
+        }
         Assert.DoesNotContain("PRIVATE", failed.ToString());
         File.WriteAllText(path, "ok");
         var result = await Probe();
+        Assert.Equal(new[] { "cannot_enforce_restriction" }, result["diagnostics"]!.Deserialize<string[]>());
         Assert.Equal("authenticated", result["authState"]!.ToString());
         Assert.Equal("unsupported", result["toolPolicyState"]!.ToString());
         Assert.Equal("restricted", result["availability"]!.ToString());
         Assert.Equal("demo", Assert.Single(result["models"]!.AsArray())!.ToString());
         Assert.DoesNotContain(root, result.ToString());
-    }
-
-    [LinuxFact]
-    public async Task MissingExecutable()
-    {
-        await Install("harness-daemon", "harness-codex");
-        Environment.SetEnvironmentVariable("PATH", root);
-        var result = await Call("providers.probe", new { providerKey = Codex });
-        Assert.Equal("missing", result["installState"]!.ToString());
     }
 }
 
