@@ -1,0 +1,38 @@
+name: Codex provider
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  codex:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - if: runner.os == 'Linux'
+        run: scripts/prepare-sdk.sh --host
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/prepare-sdk.ps1 --host
+      - shell: bash
+        run: scripts/build.sh
+      - if: runner.os == 'Linux'
+        run: dotnet publish plugins/harness-dsh -c Release -o dist/harness-dsh -p:DebugType=None
+      - shell: bash
+        run: |
+          dotnet publish plugins/harness-codex -c Release -o dist/harness-codex -p:DebugType=None
+          test -f dist/harness-codex/aar-plugin.json
+          test -f dist/harness-codex/Aar.Plugins.HarnessCodex.dll
+          test ! -e dist/harness-codex/Aar.PluginSdk.dll
+          test ! -e dist/harness-codex/Aar.Contracts.dll
+      - run: dotnet test tests/Aar.Plugins.HarnessCodex.Tests -c Release

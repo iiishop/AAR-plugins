@@ -1,0 +1,75 @@
+#!/usr/bin/env node
+const { createInterface } = require('node:readline')
+const fs = require('node:fs')
+const { join, dirname } = require('node:path')
+const { HOME, CODEX_HOME } = process.env
+if (Object.keys(process.env).some(k => /TOKEN|SECRET|API_KEY|^XDG_/.test(k))) process.exit(1)
+const auth = join(CODEX_HOME, 'auth.json')
+const source = dirname(fs.readlinkSync(auth))
+const [mode, faultMethod] = fs.readFileSync(join(source, 'mode'), 'utf8').split(':')
+if (HOME === source || HOME === CODEX_HOME || fs.existsSync(join(CODEX_HOME, 'config.toml')) ||
+    new Set([HOME, CODEX_HOME, process.cwd()].map(dirname)).size !== 1) process.exit(2)
+const transport = process.argv.find(a => a.startsWith('model_providers.aar_codex='))
+for (const field of ['requires_openai_auth=true', 'supports_websockets=false',
+    'stream_max_retries=0', 'request_max_retries=0']) {
+  if (!transport?.includes(field)) process.exit(6)
+}
+if (mode === 'loopback') return require('./loopback.cjs')(source)
+const mark = name => fs.writeFileSync(join(source, name), String(process.pid))
+const send = value => console.log(JSON.stringify(value))
+const threadId = 'thread-' + process.pid, turnId = 'turn-' + process.pid
+const notify = (method, data) => send({method, params:{threadId, turnId, ...data}})
+const done = status => notify('turn/completed', {turn:{id:turnId,status}})
+createInterface({input:process.stdin}).on('line', line => {
+  const {id,method,params,error} = JSON.parse(line)
+  if (mode === 'timeout') return mark('started')
+  if (mode === 'crash') process.exit(3)
+  if (method === 'initialized') return
+  if (mode === 'fault' || (faultMethod && method === faultMethod))
+    return send({id,error:{code:-1,message:'PRIVATE '+source}})
+  if (method === 'initialize' && params.capabilities.experimentalApi)
+    return send({id,result:{userAgent:'aar_codex/'+(mode==='old'?'0.1':'0.177.3')}})
+  if (method === 'account/read' && params.refreshToken === false)
+    return send({id,result:{account:mode==='logout'?null:{type:mode==='apiKey'?'apiKey':'chatgpt',email:'PRIVATE'}}})
+  if (method === 'model/list')
+    return send({id,result:{data:[{id:'demo',hidden:false},{id:'PRIVATE',hidden:true}],nextCursor:null}})
+  if (method === 'thread/start' && params.ephemeral && !params.dynamicTools.length &&
+      !params.environments.length && params.approvalPolicy==='never' && params.sandbox==='read-only') {
+    fs.appendFileSync(join(source,'sessions'), dirname(HOME)+'\n')
+    return send({id,result:{modelProvider:mode==='fallback'?'openai':params.modelProvider,thread:{id:threadId,ephemeral:true},model:'demo',approvalPolicy:'never',
+      sandbox:{type:mode==='unsafe'?'workspaceWrite':'readOnly',networkAccess:false}}})
+  }
+  if (method === 'mcpServerStatus/list' && params.threadId === threadId)
+    return send({id,result:{data:mode==='mcp'?[{name:'PRIVATE'}]:[], nextCursor:null}})
+  if (method === 'turn/start' && params.threadId === threadId && !params.environments.length) {
+    mark('turn')
+    send({id,result:{turn:{id:turnId,status:'inProgress'}}})
+    if (mode === 'slow') return
+    if (mode === 'disconnect') process.exit(5)
+    if (mode === 'rpc') return send({id:'ask',method:'item/tool/requestUserInput',params:{}})
+    if (mode === 'tool') return notify('item/started',{item:{type:'commandExecution'}})
+    const denied = {codexErrorInfo:'unauthorized',message:'PRIVATE '+source}
+    if (mode === 'unauthorized') return notify('error',{willRetry:false,error:denied})
+    if (mode === 'unauthorized-terminal')
+      return notify('turn/completed',{turn:{id:turnId,status:'failed',error:denied}})
+    notify('error',{turnId:'other',willRetry:false,error:denied})
+    notify('item/agentMessage/delta',{threadId:'other',delta:'PRIVATE'})
+    notify('item/agentMessage/delta',{turnId:'other',delta:'PRIVATE'})
+    notify('item/agentMessage/delta',{delta:'first'})
+    notify('item/agentMessage/delta',{delta:params.input[0].text})
+    if (mode === 'retry' || mode === 'error') {
+      notify('error', {willRetry: mode === 'retry', error: {message:'PRIVATE'}})
+      notify('item/agentMessage/delta', {delta:'duplicate'})
+    }
+    done('completed')
+    return notify('item/agentMessage/delta',{delta:'LATE'})
+  }
+  if (id === 'ask' && error) return mark('denied')
+  if (method === 'turn/interrupt' && params.threadId === threadId && params.turnId === turnId) {
+    mark('interrupted')
+    send({id,result:{}})
+    notify('item/agentMessage/delta',{delta:'LATE'})
+    return done('interrupted')
+  }
+  process.exit(4)
+})
