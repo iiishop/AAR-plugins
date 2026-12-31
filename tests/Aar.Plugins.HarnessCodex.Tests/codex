@@ -1,0 +1,19 @@
+#!/usr/bin/env node
+const {createInterface} = require('node:readline');
+if (Object.keys(process.env).some(k=>/TOKEN|SECRET|API_KEY/.test(k))) process.exit(1);
+const mode = require('node:fs').readFileSync(process.env.CODEX_HOME+'/mode','utf8');
+for (const key of ['HOME','CODEX_HOME']) if (!process.env[key]) process.exit(2);
+createInterface({input:process.stdin}).on('line',line=>{
+  const {id,method,params}=JSON.parse(line);
+  if (mode==="timeout") { require("node:fs").writeFileSync(process.env.CODEX_HOME+"/started",String(process.pid)); return; }
+  if (mode==='crash') process.exit(3);
+  if (method==='initialized') return;
+  if (mode==='fault') return console.log(JSON.stringify({id,error:{code:-1,message:'PRIVATE'}}));
+  let result;
+  if (method==='initialize') result={userAgent:'aar_codex/'+(mode==='old'?'0.1':'0.177.3')};
+  else if (method==='account/read' && params.refreshToken===false)
+    result={account:mode==='logout'?null:{type:'chatgpt',email:'PRIVATE'}};
+  else if (method==='model/list') result={data:[{id:'demo',hidden:false},{id:'PRIVATE',hidden:true}],nextCursor:null};
+  else process.exit(4);
+  console.log(JSON.stringify({id,result}));
+});
