@@ -24,7 +24,7 @@ Linux 需要 Node.js 和 .NET 10。按仓库说明执行 `scripts/prepare-sdk.sh
 dotnet test tests/Aar.Plugins.HarnessCodex.Tests -c Release
 ```
 
-下列可选测试需要本机 codex-cli 0.177.3。临时空白 HOME 和 CODEX_HOME 内的真实 app-server 只向测试的回环 Responses 替身发起合成请求，验证工具清单、增量和中断。它不能证明真实推理或生产运行可用。
+下列可选测试使用本机 codex-cli 0.177.3、临时 HOME 和 CODEX_HOME、合成 stdio MCP 及回环 Responses 替身。空配置仍暴露 `message_user`。在临时 config.toml 加入 `[mcp_servers.fixture]` 后，`-c mcp_servers={}` 不能清空已有配置。仅 `initialize → initialized → account/read → model/list` 未启动该 MCP。调用 `thread/start` 后、发送首轮输入前已观察到 MCP 进程启动，后续合成请求包含 `list_mcp_resources`、`list_mcp_resource_templates` 和 `read_mcp_resource`。增量和中断测试不使用真实推理。
 
 ```sh
 node --test tests/Aar.Plugins.HarnessCodex.Tests/wire.test.mjs

@@ -30,9 +30,19 @@ internal sealed class Provider : IPluginLifecycle, IPortRequestHandler
             pending = active.ToArray();
         }
         if (stop == null) return;
-        await stop.CancelAsync();
-        await Task.WhenAll(pending);
-        stop.Dispose();
+        var cleanup = DrainAsync(stop, pending);
+        cancellationToken.ThrowIfCancellationRequested();
+        await cleanup.WaitAsync(cancellationToken);
+    }
+
+    // The host may abandon its wait while probes still own registrations.
+    static async Task DrainAsync(CancellationTokenSource stop, Task[] pending)
+    {
+        try
+        {
+            await Task.WhenAll(pending.Append(stop.CancelAsync()));
+        }
+        finally { stop.Dispose(); }
     }
 
     static PortResult Reply(object body, int status = 200) => new(status, JsonSerializer.SerializeToElement(body));

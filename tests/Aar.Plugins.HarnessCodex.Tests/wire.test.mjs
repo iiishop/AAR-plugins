@@ -2,16 +2,31 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 
-test('0.177.3 still exposes tools with empty environments and dynamicTools', async () => {
+test('0.177.3 exposes message_user with empty environments and dynamicTools', () => run('empty'))
+test('thread/start launches configured MCP despite mcp_servers={} and exposes resources', () => run('thread'))
+test('account and model discovery leaves configured MCP stopped', () => run('probe'))
+
+async function run(mode) {
   const cwd = mkdtempSync(join(tmpdir(), 'aar-wire-'))
-  let tools, requests = 0
+  const marker = join(cwd, 'mcp-started')
+  if (mode !== 'empty') {
+    const fixture = fileURLToPath(new URL('./mcp-fixture.mjs', import.meta.url))
+    writeFileSync(join(cwd, 'config.toml'), [
+      '[mcp_servers.fixture]',
+      'command = ' + JSON.stringify(process.execPath),
+      'args = ' + JSON.stringify([fixture, marker])
+    ].join('\n'))
+  }
+  let tools, requests = 0, probed = false
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST') return res.writeHead(404).end()
     requests++
@@ -30,16 +45,19 @@ test('0.177.3 still exposes tools with empty environments and dynamicTools', asy
   await once(server, 'listening')
   const endpoint = 'http://127.0.0.1:' + server.address().port + '/v1'
   const disabled = ['hooks', 'shell_tool', 'plugins', 'remote_plugin', 'mcp_connection_sharing',
-    'shell_snapshot', 'view_image', 'goals', 'multi_agent', 'multi_agent_v2', 'image_generation']
-  const child = spawn('codex', ['app-server', '--stdio', ...disabled.flatMap(k => ['--disable', k]),
-    '-c', 'mcp_servers={}', '-c', 'web_search="disabled"', '-c', 'model_provider="demo"',
+    'shell_snapshot']
+  if (mode !== 'probe') disabled.push('view_image', 'goals', 'multi_agent', 'multi_agent_v2', 'image_generation')
+  const args = ['app-server', '--stdio', ...disabled.flatMap(k => ['--disable', k]),
+    '-c', 'mcp_servers={}']
+  if (mode !== 'probe') args.push('-c', 'web_search="disabled"', '-c', 'model_provider="demo"',
     '-c', 'model_providers.demo={name="demo",base_url="' + endpoint + '",wire_api="responses",requires_openai_auth=false}'
-  ], { cwd, env: { HOME: cwd, CODEX_HOME: cwd, PATH: process.env.PATH }, stdio: ['pipe', 'pipe', 'ignore'] })
+  )
+  const child = spawn('codex', args, { cwd, env: { HOME: cwd, CODEX_HOME: cwd, PATH: process.env.PATH }, stdio: ['pipe', 'pipe', 'ignore'] })
   const closed = once(child, 'close')
   const send = (method, params, id) => child.stdin.write(JSON.stringify({ id, method, params }) + '\n')
   const timer = setTimeout(() => child.kill(), 8000)
   try {
-    send('initialize', { clientInfo: { name: 'aar_codex', version: '1.0.0' }, capabilities: { experimentalApi: true } }, 1)
+    send('initialize', { clientInfo: { name: 'aar_codex', version: '1.0.0' }, capabilities: mode === 'probe' ? undefined : { experimentalApi: true } }, 1)
     let threadId, turnId, interrupted = false, delta = false
     for await (const line of createInterface({ input: child.stdout })) {
       const { id, result, error, method, params } = JSON.parse(line)
@@ -47,14 +65,34 @@ test('0.177.3 still exposes tools with empty environments and dynamicTools', asy
       if (id === 1) {
         assert.ok(result.userAgent.startsWith('aar_codex/0.177.3 '))
         send('initialized')
+        if (mode === 'probe') {
+          send('account/read', { refreshToken: false }, 2)
+          continue
+        }
+        assert.equal(existsSync(marker), false)
         send('thread/start', { ephemeral: true, environments: [], dynamicTools: [], sandbox: 'read-only',
           approvalPolicy: 'never', model: 'gpt-5.4', modelProvider: 'demo' }, 2)
       }
       if (id === 2) {
+        if (mode === 'probe') {
+          assert.ok('account' in result)
+          send('model/list', { cursor: null, includeHidden: false }, 3)
+          continue
+        }
         assert.equal(result.modelProvider, 'demo')
         assert.equal(result.sandbox.type, 'readOnly')
         threadId = result.thread.id
+        if (mode === 'thread') {
+          // Observe process launch before issuing turn/start.
+          for (let i = 0; i < 100 && !existsSync(marker); i++) await delay(20)
+          assert.ok(existsSync(marker), 'thread/start did not launch MCP')
+        }
         send('turn/start', { threadId, environments: [], input: [{ type: 'text', text: 'synthetic' }] }, 3)
+      }
+      if (id === 3 && mode === 'probe') {
+        assert.ok(Array.isArray(result.data))
+        probed = true
+        break
       }
       if (id === 3) turnId = result.turn.id
       if (method === 'item/agentMessage/delta') {
@@ -70,7 +108,16 @@ test('0.177.3 still exposes tools with empty environments and dynamicTools', asy
         break
       }
     }
+    if (mode === 'probe') {
+      assert.ok(probed)
+      assert.equal(requests, 0)
+      return
+    }
     assert.equal(requests, 1)
+    if (mode === 'thread') {
+      for (const name of ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'])
+        assert.ok(tools.some(tool => tool.name === name), name)
+    }
     assert.ok(delta && interrupted)
     assert.ok(tools.some(tool => tool.name === 'message_user'))
   } finally {
@@ -79,6 +126,8 @@ test('0.177.3 still exposes tools with empty environments and dynamicTools', asy
     server.close()
     await closed
     clearTimeout(timer)
+    const launched = existsSync(marker)
     rmSync(cwd, { recursive: true, force: true })
+    if (mode === 'probe') assert.equal(launched, false)
   }
-})
+}

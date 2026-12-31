@@ -18,6 +18,7 @@ public class CodexHostTests : IAsyncLifetime
 
     [LinuxTheory]
     [InlineData("deactivate")]
+    [InlineData("cancel-deactivate")]
     [InlineData("stop")]
     [InlineData("caller")]
     public async Task ReapProbe(string action)
@@ -38,6 +39,14 @@ public class CodexHostTests : IAsyncLifetime
         if (action == "stop") stop.Cancel();
         if (action == "caller") caller.Cancel();
         if (action == "deactivate") await provider.DeactivateAsync(default);
+        if (action == "cancel-deactivate")
+        {
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                provider.DeactivateAsync(cancelled.Token).AsTask());
+            Assert.Equal(cancelled.Token, error.CancellationToken);
+        }
         var result = await pending.WaitAsync(deadline.Token);
         Assert.True(process.HasExited);
         Assert.Equal("failed", result.Body.GetProperty("status").GetString());
