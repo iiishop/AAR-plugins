@@ -1,0 +1,15 @@
+<Project>
+  <Import Project=".aar/sdk.props" Condition="Exists('.aar/sdk.props')" />
+  <PropertyGroup>
+    <TargetFramework Condition="'$(AarFramework)' == ''">net10.0</TargetFramework>
+    <TargetFramework Condition="'$(AarFramework)' != ''">$(AarFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RestorePackagesPath Condition="Exists('$(MSBuildProjectDirectory)/aar-plugin.json')">$(MSBuildThisFileDirectory).aar/packages/$(AarSdkVersion)</RestorePackagesPath>
+    <RestoreSources Condition="Exists('$(MSBuildProjectDirectory)/aar-plugin.json')">$(AarFeed)</RestoreSources>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('$(MSBuildProjectDirectory)/aar-plugin.json')">
+    <PackageReference Include="Aar.PluginSdk" Version="[$(AarSdkVersion)]" PrivateAssets="all" ExcludeAssets="runtime" />
+    <Content Include="aar-plugin.json;ui/**/*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

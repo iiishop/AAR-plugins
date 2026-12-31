@@ -1,0 +1,95 @@
+{
+  "pluginId": "aar.harness.daemon",
+  "name": "Harness Daemon",
+  "version": "1.0.0",
+  "source": "AAR plugins",
+  "runtime": "dotnet-assembly",
+  "assembly": "HarnessDaemon.dll",
+  "permissions": [
+    "use",
+    "ui.execute"
+  ],
+  "parts": [
+    {
+      "id": "main",
+      "ports": [
+        {
+          "id": "providers",
+          "contract": "Harness.Provider",
+          "direction": "output",
+          "interaction": "command",
+          "scope": "local",
+          "permission": "use",
+          "version": "1.0.0",
+          "min": 0,
+          "max": null,
+          "startupDependency": false,
+          "autoConnect": true
+        },
+        {
+          "id": "runtime",
+          "contract": "Harness.Runtime",
+          "direction": "input",
+          "interaction": "command",
+          "scope": "local",
+          "permission": "use",
+          "version": "^1.0.0",
+          "min": 0,
+          "max": null,
+          "startupDependency": false,
+          "autoConnect": true
+        },
+        {
+          "id": "read",
+          "contract": "Host.Management.Query",
+          "direction": "input",
+          "interaction": "query",
+          "scope": "local",
+          "permission": "use",
+          "version": "^1.0.0",
+          "min": 0,
+          "max": null,
+          "startupDependency": false,
+          "autoConnect": true
+        },
+        {
+          "id": "write",
+          "contract": "Host.Management.Command",
+          "direction": "input",
+          "interaction": "command",
+          "scope": "local",
+          "permission": "use",
+          "version": "^1.0.0",
+          "min": 0,
+          "max": null,
+          "startupDependency": false,
+          "autoConnect": true
+        },
+        {
+          "id": "view",
+          "contract": "Manager.UI.Panel",
+          "direction": "output",
+          "interaction": "ui-contribution",
+          "scope": "local",
+          "permission": "use",
+          "version": "1.0.0",
+          "min": 0,
+          "max": null,
+          "startupDependency": false,
+          "autoConnect": true,
+          "panel": {
+            "title": "Harness Daemon",
+            "renderer": "plugin-ui",
+            "ui": {
+              "root": "ui",
+              "entry": "main.mjs",
+              "styles": [
+                "style.css"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
