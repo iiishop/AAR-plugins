@@ -1,0 +1,8 @@
+<Project>
+  <ItemGroup>
+    <Compile Include="../Provider.cs" />
+    <ProjectReference Include="../synthetic-worker/Worker.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <EmbeddedResource Include="../synthetic-worker/bin/$(Configuration)/$(TargetFramework)/Worker.dll" LogicalName="Worker.dll" />
+    <EmbeddedResource Include="../synthetic-worker/bin/$(Configuration)/$(TargetFramework)/Worker.runtimeconfig.json" LogicalName="Worker.runtimeconfig.json" />
+  </ItemGroup>
+</Project>

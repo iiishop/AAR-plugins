@@ -1,0 +1,11 @@
+.aar/
+bin/
+obj/
+dist/
+TestResults/
+*.db*
+*.sqlite*
+*.log
+.env*
+*.user
+*.nupkg

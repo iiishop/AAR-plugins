@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Use the host's existing friend assembly for direct PluginHost integration. -->
+  <PropertyGroup><AssemblyName>Aar.Daemon.Tests</AssemblyName></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../plugins/harness-daemon/Run.cs" />
+    <ProjectReference Include="$(AarRepo)/backend/src/Aar.Daemon/Aar.Daemon.csproj" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+    <Using Include="Xunit" />
+    <Content Include="../../dist/**/*" LinkBase="packages" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
