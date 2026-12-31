@@ -16,12 +16,26 @@ internal static class Probe
 {
     const string SupportedVersion = "0.177.3";
 
-    static string[] FailureDiagnostics(string reason) => reason switch
+    const string Restriction = "cannot_enforce_restriction";
+
+    static string[] BuildDiagnostics(string? failureReason, bool authChecked, string authState)
     {
-        "codex_install_required" => [reason, "请安装本机 Codex，确认宿主 PATH 包含其可执行文件所在目录，重启宿主后点击“探测能力”。"],
-        "codex_version_incompatible" => [reason, $"请在宿主环境运行 codex --version，确认本机 Codex 版本为 {SupportedVersion} 后点击“探测能力”。"],
-        _ => [reason]
-    };
+        List<string> messages = [failureReason ?? Restriction];
+        var hint = failureReason switch
+        {
+            "codex_install_required" => "请安装本机 Codex，确认宿主 PATH 包含其可执行文件所在目录，重启宿主后点击“探测能力”。",
+            "codex_version_incompatible" => $"请在宿主环境运行 codex --version，确认本机 Codex 版本为 {SupportedVersion} 后点击“探测能力”。",
+            "codex_home_invalid" => "请将宿主环境中的 CODEX_HOME 设为当前用户的本机 Codex 目录绝对路径，重启宿主后点击“探测能力”。",
+            _ => null
+        };
+        if (hint != null) messages.Add(hint);
+        if (authChecked && authState != "authenticated")
+        {
+            messages.Add("codex_login_required");
+            messages.Add("请在与宿主同一环境中以同一用户身份运行 codex login status，在本机 Codex 完成登录后点击“探测能力”。登录不能解除工具限制。");
+        }
+        return messages.ToArray();
+    }
 
     internal static async Task<Report> ReadAsync(CancellationToken stopping, CancellationToken caller)
     {
@@ -29,8 +43,9 @@ internal static class Probe
         stop.CancelAfter(1700);
         var token = stop.Token;
         string context = "unknown", install = "unknown", auth = "unknown";
+        bool authChecked = false;
         Report Failure(string reason) => new(context, install, auth, "unknown", "unavailable",
-            "failed", "probe_failed", FailureDiagnostics(reason), []);
+            "failed", "probe_failed", BuildDiagnostics(reason, authChecked, auth), []);
         DirectoryInfo? cwd = null;
         Report result;
         try
@@ -58,12 +73,16 @@ internal static class Probe
                     await process.StandardInput.WriteLineAsync("""{"method":"initialized"}""".AsMemory(), token);
                     var account = (await rpc.Call("account/read", new { refreshToken = false }, token)).GetProperty("account");
                     auth = account.ValueKind == JsonValueKind.Null ? "signed_out" :
-                        account.GetProperty("type").GetString() == "chatgpt" ? "authenticated" : "unknown";
+                        account.GetProperty("type").GetString() switch
+                        {
+                            "chatgpt" => "authenticated",
+                            null or "" => throw new ProbeException("codex_rpc_error"),
+                            _ => "unknown"
+                        };
+                    authChecked = true;
                     var models = await rpc.Models(token);
-                    const string code = "cannot_enforce_restriction";
-                    result = new(context, install, auth, "unsupported", "restricted", "restricted", code,
-                        auth == "authenticated" ? [code] : [code, "codex_login_required",
-                            "请在与宿主同一环境中以同一用户身份运行 codex login status，在本机 Codex 完成登录后点击“探测能力”。登录不能解除工具限制。"], models);
+                    result = new(context, install, auth, "unsupported", "restricted", "restricted", Restriction,
+                        BuildDiagnostics(null, authChecked, auth), models);
                 }
                 finally
                 {

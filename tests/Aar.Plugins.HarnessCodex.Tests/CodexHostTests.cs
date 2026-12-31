@@ -186,6 +186,62 @@ public class CodexHostTests : IAsyncLifetime
     }
 
     [LinuxTheory]
+    [InlineData("logout:model/list", "signed_out", true)]
+    [InlineData("apiKey:model/list", "unknown", true)]
+    [InlineData("ok:account/read", "unknown", false)]
+    [InlineData("ok:model/list", "authenticated", false)]
+    public async Task LoginAdviceRequiresAnAccountResult(string mode, string auth, bool needsLogin)
+    {
+        await Install("harness-daemon", "harness-codex");
+        var path = Path.Combine(root, "mode");
+        async Task<JsonNode> Read(bool describe) => describe
+            ? Assert.Single((await Call("providers.list"))["providers"]!.AsArray())!
+            : await Call("providers.probe", new { providerKey = Codex });
+
+        foreach (var describe in new[] { true, false })
+        {
+            File.WriteAllText(path, mode);
+            var failed = await Read(describe);
+            Assert.Equal("failed", failed["status"]!.ToString());
+            Assert.Equal("probe_failed", failed["errorCode"]!.ToString());
+            Assert.Equal("unavailable", failed["availability"]!.ToString());
+            Assert.Equal(auth, failed["authState"]!.ToString());
+            Assert.DoesNotContain("PRIVATE", failed.ToString());
+            Assert.DoesNotContain(root, failed.ToString());
+            var messages = failed["diagnostics"]!.Deserialize<string[]>()!;
+            Assert.Equal("codex_rpc_error", messages.First());
+            if (needsLogin)
+            {
+                Assert.Equal(3, messages.Length);
+                Assert.Equal("codex_login_required", messages[1]);
+                Assert.Contains("同一环境", messages[2]);
+                Assert.Contains("同一用户", messages[2]);
+                Assert.Contains("codex login status", messages[2]);
+                Assert.Contains("探测能力", messages[2]);
+                Assert.Contains("登录不能解除工具限制", messages[2]);
+            }
+            else Assert.Single(messages);
+
+            File.WriteAllText(path, "ok");
+            var recovered = await Read(describe);
+            Assert.Equal("authenticated", recovered["authState"]!.ToString());
+            Assert.Equal("restricted", recovered["availability"]!.ToString());
+            Assert.Equal(new[] { "cannot_enforce_restriction" }, recovered["diagnostics"]!.Deserialize<string[]>());
+        }
+        var provider = new Aar.Plugins.HarnessCodex.Provider();
+        provider.Initialize(new Context(default));
+        try
+        {
+            var payload = JsonSerializer.SerializeToElement(new { runId = "one", allowedTools = Array.Empty<string>() });
+            var reply = await provider.HandleAsync(new("provider", "provider.run", payload, "test"), null, default);
+            Assert.Equal("restricted", reply.Body.GetProperty("type").GetString());
+            Assert.Equal("cannot_enforce_restriction", reply.Body.GetProperty("errorCode").GetString());
+        }
+        finally { await provider.DeactivateAsync(default); }
+    }
+
+    [LinuxTheory]
+    [InlineData("home", "unknown", "codex_home_invalid")]
     [InlineData("missing", "unknown", "codex_install_required")]
     [InlineData("logout", "signed_out", "codex_login_required")]
     [InlineData("old", "unknown", "codex_version_incompatible")]
@@ -200,15 +256,19 @@ public class CodexHostTests : IAsyncLifetime
         Task<JsonNode> Probe() => Call("providers.probe", new { providerKey = Codex });
         var originalPath = Environment.GetEnvironmentVariable("PATH");
         if (mode == "missing") Environment.SetEnvironmentVariable("PATH", root);
+        if (mode == "home") Environment.SetEnvironmentVariable("CODEX_HOME", "PRIVATE");
         var failed = await Probe();
+        Environment.SetEnvironmentVariable("CODEX_HOME", root);
         Environment.SetEnvironmentVariable("PATH", originalPath);
         Assert.Equal(auth, failed["authState"]!.ToString());
         var messages = failed["diagnostics"]!.Deserialize<string[]>()!;
         Assert.Contains(diagnostic, messages);
         Assert.DoesNotContain(root, failed.ToString());
-        if (mode is "missing" or "old" or "logout")
+        if (mode != "logout") Assert.DoesNotContain("codex_login_required", messages);
+        if (mode is "home" or "missing" or "old" or "logout")
         {
             var hint = Assert.Single(messages, message => message.Contains("探测能力"));
+            if (mode == "home") Assert.Contains("CODEX_HOME", hint);
             if (mode == "missing")
             {
                 Assert.Equal("missing", failed["installState"]!.ToString());
